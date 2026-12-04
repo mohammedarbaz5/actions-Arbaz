@@ -1,0 +1,116 @@
+
+name: Backend CI/CD
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'backend/**'
+
+  pull_request:
+    branches: [main]
+    paths:
+      - 'backend/**'
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        working-directory: backend
+
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: todo_app
+          POSTGRES_USER: todo_app
+          POSTGRES_PASSWORD: ci_test_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U todo_app -d todo_app"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      DB_HOST: localhost
+      DB_PORT: 5432
+      DB_NAME: todo_app
+      DB_USERNAME: todo_app
+      DB_PASSWORD: ci_test_password
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+
+      - name: Resolve dependencies
+        run: mvn -B dependency:go-offline
+
+      - name: Run tests
+        run: mvn -B test
+
+      - name: Build application
+        run: mvn -B package -DskipTests
+
+      - name: Build Docker image
+        run: docker build -t todo-backend .
+
+      - name: Validate Docker image
+        run: |
+          docker run -d --name backend-test \
+            --network host \
+            -e DB_HOST \
+            -e DB_PORT \
+            -e DB_NAME \
+            -e DB_USERNAME \
+            -e DB_PASSWORD \
+            todo-backend
+
+          curl --fail --retry 20 --retry-all-errors \
+            --retry-delay 3 \
+            http://localhost:8080/actuator/health
+
+  deploy:
+    needs: build-and-test
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+
+    env:
+      VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ secrets.VERCEL_BACKEND_PROJECT_ID }}
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+
+    defaults:
+      run:
+        working-directory: backend
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Install Vercel CLI
+        run: npm install -g vercel
+
+      - name: Deploy to Vercel
+        run: vercel deploy --prod --yes --token="$VERCEL_TOKEN"
