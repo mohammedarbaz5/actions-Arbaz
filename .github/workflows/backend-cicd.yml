@@ -1,57 +1,78 @@
 
 name: Backend CI/CD
 
+# --------------------------------------------------
+# Workflow Triggers
+# --------------------------------------------------
 on:
   push:
     branches: [main]
     paths:
       - 'backend/**'
+      - '.github/workflows/backend-cicd.yml'
 
   pull_request:
     branches: [main]
     paths:
       - 'backend/**'
+      - '.github/workflows/backend-cicd.yml'
 
   workflow_dispatch:
 
+# --------------------------------------------------
+# Repository Permissions
+# --------------------------------------------------
 permissions:
   contents: read
 
 jobs:
+
+  # ------------------------------------------------
+  # Job 1: Build, Test and Docker Validation
+  # ------------------------------------------------
   build-and-test:
+    name: Build and Validate Backend
     runs-on: ubuntu-latest
 
     defaults:
       run:
         working-directory: backend
 
+    # Temporary PostgreSQL database for CI testing
     services:
       postgres:
         image: postgres:17-alpine
+
         env:
           POSTGRES_DB: todo_app
           POSTGRES_USER: todo_app
           POSTGRES_PASSWORD: ci_test_password
+
         ports:
           - 5432:5432
+
         options: >-
           --health-cmd "pg_isready -U todo_app -d todo_app"
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
 
+    # Backend test environment variables
     env:
       DB_HOST: localhost
       DB_PORT: 5432
       DB_NAME: todo_app
       DB_USERNAME: todo_app
       DB_PASSWORD: ci_test_password
+      DB_SSL_MODE: disable
+      SERVER_ADDRESS: 0.0.0.0
+      SERVER_PORT: 8080
 
     steps:
-      - name: Checkout code
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Java
+      - name: Setup Java 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -59,36 +80,65 @@ jobs:
           cache: maven
           cache-dependency-path: backend/pom.xml
 
-      - name: Resolve dependencies
+      - name: Resolve Maven dependencies
         run: mvn -B dependency:go-offline
 
-      - name: Run tests
+      - name: Run backend tests
         run: mvn -B test
 
-      - name: Build application
+      - name: Build Spring Boot application
         run: mvn -B package -DskipTests
 
       - name: Build Docker image
         run: docker build -t todo-backend .
 
-      - name: Validate Docker image
+      - name: Start backend Docker container
         run: |
-          docker run -d --name backend-test \
+          docker run -d \
+            --name backend-test \
             --network host \
             -e DB_HOST \
             -e DB_PORT \
             -e DB_NAME \
             -e DB_USERNAME \
             -e DB_PASSWORD \
+            -e DB_SSL_MODE \
+            -e SERVER_ADDRESS \
+            -e SERVER_PORT \
             todo-backend
 
-          curl --fail --retry 20 --retry-all-errors \
+      - name: Validate backend health
+        run: |
+          curl --fail \
+            --retry 20 \
+            --retry-all-errors \
             --retry-delay 3 \
             http://localhost:8080/actuator/health
 
+      - name: Validate Todo REST API
+        run: |
+          curl --fail \
+            --retry 5 \
+            --retry-delay 3 \
+            http://localhost:8080/api/todos
+
+      - name: Display container logs on failure
+        if: failure()
+        run: docker logs backend-test || true
+
+      - name: Clean up Docker resources
+        if: always()
+        run: docker rm -f backend-test || true
+
+  # ------------------------------------------------
+  # Job 2: Deploy Backend to Vercel
+  # ------------------------------------------------
   deploy:
+    name: Deploy Backend to Vercel
     needs: build-and-test
+
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+
     runs-on: ubuntu-latest
 
     env:
@@ -96,12 +146,8 @@ jobs:
       VERCEL_PROJECT_ID: ${{ secrets.VERCEL_BACKEND_PROJECT_ID }}
       VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
 
-    defaults:
-      run:
-        working-directory: backend
-
     steps:
-      - name: Checkout code
+      - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Setup Node.js
@@ -112,5 +158,5 @@ jobs:
       - name: Install Vercel CLI
         run: npm install -g vercel
 
-      - name: Deploy to Vercel
+      - name: Deploy to Vercel Production
         run: vercel deploy --prod --yes --token="$VERCEL_TOKEN"
