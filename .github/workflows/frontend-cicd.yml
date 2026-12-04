@@ -79,10 +79,17 @@ jobs:
             -p 3000:80 \
             todo-frontend
 
+          echo "Waiting for frontend container to start..."
+          sleep 10
+
+          docker ps -a
+
           curl --fail \
-            --retry 10 \
+            --retry 20 \
+            --retry-all-errors \
             --retry-delay 3 \
-            --retry-connrefused \
+            --connect-timeout 5 \
+            --max-time 10 \
             http://localhost:3000/
 
       - name: Display container logs on failure
